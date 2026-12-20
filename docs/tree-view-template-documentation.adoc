@@ -1,0 +1,2993 @@
+= Tree View Template User Documentation
+:author: @mikeyaunish
+:version: 0.1.0
+:revdate: 24-11-2026
+:toc: left
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+== Introduction
+
+The Tree View Template is a reusable Red/View widget that provides a hierarchical tree with expansion, selection, keyboard navigation, in-place renaming, filtering, filesystem browsing, and drag-and-drop. It registers the VID style `tree-view` and supplies model constructors so trees can be built before any face exists.
+
+This document follows the section outline of the Table Template documentation so the two widgets can be read side by side. Table-only concepts (columns, overlays, virtual columns, cell editing) are mapped to their tree equivalents (nodes, icons, lazy branches, renaming).
+
+=== Overview
+
+The `tree-view-template.red` file provides a complete tree widget implementation for Red/View applications. It supports:
+
+* A nested node model with stable integer IDs
+* Block, file, and filesystem data sources
+* Lazy branches and synchronous folder expansion
+* Single, additive, and range selection
+* Roving keyboard focus with type-ahead
+* Expand/collapse, expand-path, expand-all, and collapse-all
+* In-place renaming with validation
+* Substring and predicate filtering with find-next
+* Drag-and-drop reordering with cycle protection
+* Draw-based vertical and horizontal scrollbars
+* Optional per-row checkboxes (`checkmark?: yes`) with `get-checked`
+* Optional boxed +/- expand/collapse symbols (`branch-plus-minus?: yes`) instead of the caret icons
+* Optional per-row visibility and lock toggles (`eye-toggle?`, `lock-toggle?`)
+* Save the tree as a Red data block (text trees only)
+* Node icons and badges, with aligned multi-column block badges
+* Context menu, help popup, and overridable event hooks
+
+=== Version Information
+
+* **Version:** 0.1.0
+* **Date:** 24-11-2026
+* **Author:** @mikeyaunish
+* **Module:** `View`
+* **License:** BSL-1
+* **Source:** `tree-view-template.red`
+
+=== Dependencies
+
+The template requires:
+
+* Red with the `View` module (`Red [Needs: 'View]`).
+* `tree-view-icons.red` and the `icons/` PNG folder. The template includes the icon pack automatically with `#include %tree-view-icons.red`, so the `icons/` folder must be reachable from the working directory when the template is loaded (loading the template fails if the folder is missing).
+
+There are no other support scripts and no database or network dependency.
+
+== Quick Start
+
+NOTE: Every example in this document is a complete, runnable layout. The file `tree-view-demo.red` shows the widget in a tab panel with an in-memory tree, a filesystem tree, and a tree loaded from a Red file. The file `tests/test-flags.red` shows every capability flag in a tab, each one turned off (or checkmark? on) so the difference is visible.
+
+A Simple Demo:
+
+[source,red]
+----
+Red [Needs: 'View]
+
+do setup: [
+    do %tree-view-template.red
+
+    ; Build label/icon pairs from every PNG in icons/ (as the demo does).
+    all-icon-data: copy []
+    foreach f sort read %icons/ [
+        if find f ".png" [
+            w: to-word replace form f ".png" ""
+            put tv-icons w load rejoin [%icons/ f]
+            append all-icon-data reduce [form w w]
+        ]
+    ]
+]
+
+meta-roots: tv-from-block [
+    "Assets" + ["Debit" "Credit"] [
+        "Cash" + ["100" "250"]
+        "Bank" + ["900" "40"]
+    ]
+    "Memo" + "note"
+]
+
+tree-view-layout: [
+    title "Tree View Demo"
+    tab-panel 420x300 [
+        "Badges & Icons" [
+            t8: tree-view 400x255 with [expand-on-load?: yes] data [
+                "Assets" + ["<u>Debit</u>" "<u>Credit</u>"] [
+                    "Cash" + ["$100.00" "$250.00"]
+                    "Bank" + ["$900.00" "$40.00"]
+                ]
+                "Files Repository" + "many files" 'folder-open [
+                    "document" + "1.2MB" 'document
+                    "spreadsheet" 'spreadsheet
+                ]
+            ]
+        ]
+        "Checkmarks and Guidelines" [
+            t7: tree-view 400x200 data %building-materials-block.red
+                with [checkmark?: yes guide-lines?: yes]
+        ]
+        "Red Block" [
+            t1: tree-view 400x200 data [
+                "Vegetable" + "(4)"
+                ["carrot" "potato" "beans" "tomato"]
+                "Fruit" + "(5)"
+                ["apple" "pear" "banana" "kiwi" "cherry"]
+            ]
+        ]
+        "From tv-from-block" [t9: tree-view 400x200 data meta-roots]
+        "File Folder"       [t2: tree-view 400x200 data what-dir]
+        "Load from file"    [t3: tree-view 400x200 data %building-materials-block.red]
+        "All Icons"         [t6: tree-view 400x200 data all-icon-data]
+    ]
+]
+
+do show-window: [
+    view/options tree-view-layout [offset: 1300x10]
+]
+----
+
+=== Data conventions
+
+The `data` facet accepts every form below:
+
+[source,red]
+----
+; 1. Literal label/children pairs, with badge and icon word.
+tree-view 400x200 data [
+    "Files Repository" + "many files" 'folder-open [
+        "README.md" 'markdown
+        "main.red" + "1.2 KB" 'code
+    ]
+]
+
+; 2. `+ string` after a label and a children block on the next line.
+tree-view 400x200 data [
+    "Vegetable" + "(4)"
+    ["carrot" "potato" "beans" "tomato"]
+    "Fruit" + "(5)"
+    ["apple" "pear" "banana" "kiwi" "cherry"]
+]
+
+; 3. `+ [v1 v2]` gives one right-aligned badge column per item.
+tree-view 400x200 data [
+    "Assets" + ["Debit" "Credit"] [
+        "Cash" + ["100" "250"]
+        "Bank" + ["900" "40"]
+    ]
+]
+
+; 4. Block of nodes built beforehand with tv-from-block.
+meta-roots: tv-from-block [
+    "Memo" + "note"
+]
+tree-view 400x200 data meta-roots
+
+; 5. Block of node maps built with tv-node.
+root: tv-node/children "Project" reduce [tv-node "README.md"]
+tree-view 400x200 data reduce [root]
+
+; 6. Load a Red data file with `load`; the file itself holds form 1.
+tree-view 400x200 data %building-materials-block.red
+
+; 7. Show a filesystem folder as a lazy tree (data what-dir or a file! path).
+tree-view 400x200 data what-dir
+tree-view 400x200 data %"/C/Users/me/Documents/My Music/"
+
+; 8. Empty tree.
+tree-view 400x200 data none
+----
+
+The canonical order after a label is: `+ badge`, icon word, then
+`[children...]` (an icon word after the children block is also accepted).
+A label without a children block is a leaf. Unknown icon words are ignored.
+See <<_assigning_icons>> and <<_lazy_and_filesystem_nodes>>.
+
+=== All options in a `with` block
+
+Every option and layout facet can be set in `with`. The values below are the
+defaults; keep only the ones you want to change. The second form shows that
+`with` can follow `data`:
+
+[source,red]
+----
+t: tree-view 420x260 with [
+    ; Display and interaction options
+    multi-select?: yes
+    selection-follows-focus?: no
+    guide-lines?: no
+    checkmark?: no
+    branch-plus-minus?: no
+    eye-toggle?: no
+    lock-toggle?: no
+    density: 'comfortable
+    expand-on-load?: no
+
+    ; Capability switches (all default yes except checkmark? above)
+    editable?: yes
+    addable?: yes
+    renamable?: yes
+    removable?: yes
+    movable?: yes
+    convertible?: yes
+    filterable?: yes
+    expand-all?: yes
+    context-menu?: yes
+    activatable?: yes
+    confirm-delete?: yes
+
+    ; Layout and appearance facets
+    pad: 3
+    indent: 18
+    caret-w: 16
+    gap: 5
+    check-w: 12
+    icon-w: 16
+    action-w: 16
+    action-gap: 2
+    meta-w: 70
+    row-height: 22
+    row-vpad: 4
+    vbar-size: 18
+    hbar-size: 18
+    track-size: 18
+    thumb-size: 10
+    thumb-radius: 1.5
+    scroll-gap: 0
+    scroll-end-gap: 4
+] data [
+    "Project" + "demo" 'folder-open [
+        "README.md" 'markdown
+    ]
+] [
+    if face/selected [print ["Selected:" face/selected/text]]
+]
+
+; Same idea with data first (the demo's "Load with checkmarks" tab).
+t2: tree-view 400x200 data %building-materials-block.red with [
+    checkmark?: yes
+    guide-lines?: yes
+]
+----
+
+Colours and fonts are set after `layout` through `face/colors` and `face/font`;
+see <<_colors>> and <<_font>>. The `menu` facet accepts a custom context-menu
+block (see <<_customizing_the_menu>>). The trailing action block runs on
+selection change with `face/selected` set.
+
+Click a caret to expand or collapse. Click a label to select. Use the arrow keys once the tree has focus. With `eye-toggle?` or `lock-toggle?` enabled, those icons toggle row visibility or locking without changing the selection.
+
+== Getting Started
+
+=== Basic Usage
+
+The template registers the VID style `tree-view`. Load it with `do`:
+
+[source,red]
+----
+Red [Needs: 'View]
+do %tree-view-template.red
+----
+
+After that, `tree-view` can be used in a layout:
+
+[source,red]
+----
+view [
+    t: tree-view 360x320 data [
+        "Vegetable" ["carrot" "potato" "beans" "tomato"]
+        "Fruit" ["apple" "pear" "banana" "kiwi"]
+    ]
+]
+----
+
+A block of `label [children...]` pairs is converted automatically with `tv-from-block`. A label without a following block becomes a leaf. A literal icon word after a label or its children sets that node's icon (see <<_assigning_icons>>).
+
+The trailing block on `tree-view` is the default `on-change` action. It runs on every selection change, with `face` bound to the tree and `face/selected` set to the latest selected node, or `none` when the selection is empty:
+
+[source,red]
+----
+view [
+    t: tree-view 360x320 data nodes [
+        if face/selected [print ["Selected:" face/selected/text]]
+    ]
+]
+----
+
+=== Specifying Tree Size
+
+The default size is `240x320`. The size is the viewport, including the scrollbars. The usable content area is:
+
+* Width: `size/x - vbar-size`
+* Height: `size/y - hbar-size`
+
+[source,red]
+----
+view [t: tree-view 480x400 data nodes]
+----
+
+Rows are a fixed height (`22` by default, `18` in compact density). The number of visible rows is `(size/y - hbar-size) / row-height`.
+
+=== The Data Facet
+
+`data` is the standard VID facet. The template normalizes it in `init` with `tv-normalize-data`, and `face/data` always ends up as a `block!` of node maps.
+
+[cols="2,3", options="header"]
+|===
+| Value | Behavior
+
+| `none`
+| Creates an empty tree.
+
+| A node `map!`
+| Uses that single node as the root.
+
+| A `block!` of node maps
+| Uses the maps as root nodes. Detected when the first item is a `map!`.
+
+| A `block!` of `label [children...]` pairs
+| Converts it recursively with `tv-from-block`.
+
+| A `file!` naming a loadable Red data file
+| Loads it with `load`, then accepts a map or block as above. Anything else produces an empty tree.
+
+| A `file!` naming an existing folder
+| Creates a lazy filesystem root. Expand it to read its contents. Paths with or without a trailing slash are accepted.
+|===
+
+A folder path containing spaces must be a quoted Red file literal:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %"/C/Users/me/Documents/My Music/"]
+----
+
+A file path loads Red data:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %nodes.red]
+----
+
+=== Node Model
+
+A node is a `map!`. `tv-node` assigns its ID and initializes the common fields:
+
+[cols="1,1,2", options="header"]
+|===
+| Field | Type | Purpose
+
+| `id`
+| `integer!`
+| Stable ID used for UI state and lookup. Assigned by `tv-node`.
+
+| `text`
+| `string!`
+| Display label.
+
+| `icon`
+| `none!` or `image!`
+| Optional left-aligned image.
+
+| `meta`
+| `none!`, `string!`, or `block!`
+| String badge after the label; a block gives one right-aligned column per item.
+
+| `children`
+| `block!`
+| Child node maps.
+
+| `data`
+| any type
+| Optional application payload, such as a file path.
+
+| `lazy?`
+| `logic!`
+| Marks an empty node as expandable when children may come later.
+
+| `fs?`
+| `logic!`
+| Marks a lazy filesystem node whose children are read on expand.
+
+| `expanded?`
+| `logic!`
+| Initial expansion hint. Runtime expansion lives in `face/ui/expanded`.
+
+| `visible?`
+| `logic!`
+| The row's own visibility state. `no` dims the row and shows the eye-off action; it does not remove the row. Hiding a branch visually suppresses descendants without overwriting their own `visible?` flags.
+
+| `locked?`
+| `logic!`
+| Locks the row and its descendants. Locked rows cannot be selected, checked, or activated; inherited lock dims the row and checkbox.
+
+| `loaded?`
+| `logic!`
+| Filesystem loading status: children have been read.
+
+| `loading?`
+| `logic!`
+| Filesystem loading status: a read is in progress.
+
+| `error?`
+| `none!` or `string!`
+| Reserved for load errors. Current read failures flash the row red instead of populating this field.
+|===
+
+A node is treated as a branch if it has children, `lazy?` is true, or `fs?` is true. Otherwise it is a leaf.
+
+After initialization, `face/data` is normalized to a block of node maps. Hand-built node maps should include the fields initialized by `tv-node`.
+
+=== Creating Nodes with `tv-node`
+
+`tv-node` is a global constructor and can be used before any face exists:
+
+[source,red]
+----
+file-node: tv-node "main.red"
+folder-node: tv-node/children "Source" reduce [file-node]
+roots: reduce [folder-node]
+----
+
+The constructors are:
+
+* `tv-node text` — create a node. Use `/children block`, `/data value`, `/lazy`, `/fs path`, `/icon image`, and `/meta value` as needed. `/meta` accepts a string or a block of values (one column per item).
+* `tv-from-block block` — convert `label` / `label [children...]` pairs recursively. A trailing literal word sets the node icon; `+ value` after the label sets the badge, and `+ [v1 v2 ...]` sets multiple badge columns.
+* `tv-fs-node path` — create a lazy filesystem branch from a `file!` or `url!`.
+* `tv-has-kids? node` — return whether a node behaves as a branch.
+* `tv-to-block nodes` — serialize nodes back into the `label [children...]` block format accepted by `tv-from-block`.
+* `tv-icon-key image` — return the matching `tv-icons` key for an image, or `none`.
+* `tv-fs-tree? nodes` — return true when any node is filesystem-backed.
+
+Examples:
+
+[source,red]
+----
+leaf:      tv-node "README.md"
+branch:    tv-node/children "Source" reduce [tv-node "main.red"]
+lazy:      tv-node/lazy "Tests"
+with-data: tv-node/data "main.red" %main.red
+with-icon: tv-node/icon "main.red" select tv-icons 'code
+with-meta: tv-node/meta "main.red" "1.2 KB"
+----
+
+`tv-node/lazy` creates an empty branch that shows an expand caret. Expanding it only flips the expanded state; it does not fetch children. Use `tv-node/fs` or `tv-fs-node` when children come from disk.
+
+=== Building Trees from Blocks
+
+`tv-from-block` treats a label followed by a block as a node with children; other labels become leaves. Labels are converted with `form`.
+
+[source,red]
+----
+roots: tv-from-block [
+    "Project" [
+        "Source" ["main.red" "utils.red"]
+        "README.md"
+    ]
+    "LICENSE"
+]
+----
+
+A literal word after a label, or after its children block, sets the node icon from `tv-icons`:
+
+[source,red]
+----
+roots: tv-from-block [
+    "Filer Repository" [
+        "README.md" 'markdown
+        "cross-references.xls" 'spreadsheet
+        "info.pdf" 'pdf
+    ]
+]
+----
+
+Unknown icon words are ignored, so the node keeps no icon and the tree still builds.
+
+A `+` after the label sets the right-aligned badge from the next value. A block value creates one column per item:
+
+[source,red]
+----
+roots: tv-from-block [
+    "main.red" + "1.2 KB" 'folder-closed
+    "src" + "12 files" 'folder-open [
+        "main.red" 'code
+    ]
+    "Assets" + ["Debit" "Credit"] [
+        "Cash" + ["100" "250"]
+        "Bank" + ["900" "40"]
+    ]
+]
+----
+
+The parts after a label are optional and appear in this order: `+ badge`, icon word, children block. A string badge sits just after its label. Block badges start together (after the widest block label in the visible rows), are at least `meta-w` wide, and widen to fit their longest value, so columns line up across rows.
+
+The block shorthand is convenient for static trees. For a block of maps, each map should already follow the node shape; use `tv-node` or `tv-from-block` to ensure IDs and defaults are initialized.
+
+=== Loading from File
+
+A `file!` that is not a folder is passed to `load`. The loaded value may be:
+
+* A block of `label [children...]` pairs.
+* A block of node maps.
+* A single node map.
+
+[source,red]
+----
+view [t: tree-view 320x400 data %nodes.red]
+----
+
+A data file might contain:
+
+[source,red]
+----
+[
+    "Project" [
+        "Source" ["main.red" "utils.red"]
+        "Docs" ["readme.md"]
+    ]
+    "README.md"
+]
+----
+
+If loading does not return a block or map, the tree is empty.
+
+=== Filesystem Trees
+
+A `file!` naming an existing folder creates a lazy filesystem root:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %/C/Users]
+----
+
+The folder is shown as a collapsed root; expand it to list its contents. Folder contents are read synchronously when expanded. Subdirectories become lazy nodes and files become leaves. Successfully read empty folders show as empty branches. An unreadable folder is made non-expandable and its row flashes red.
+
+Filesystem trees are live. Add creates a real file or folder in the parent folder, Rename renames the entry on disk (and rebases the stored paths of a renamed folder's loaded children), Move renames the entry into a target filesystem folder, and Remove deletes the file or the folder recursively. Name collisions on add get a numeric suffix; rename refuses an existing name. Every node loaded from disk carries its path in `fs-path`. A failed disk operation keeps the failed node and its path in the model, though a recursive delete is not transactional on disk (earlier entries may already be gone). `confirm-delete?` (default `yes`) asks before deleting disk entries. The context menu's **Refresh File List** (F5) item appears only for filesystem trees; it re-reads loaded folders from disk while reusing matching nodes so expansion and selection survive.
+
+You can also build a filesystem node explicitly:
+
+[source,red]
+----
+root: tv-fs-node what-dir
+view [t: tree-view 320x400 data reduce [root]]
+----
+
+=== Node Icons and Badges
+
+The icon pack provides 112 reusable 16×16 images in the `tv-icons` map:
+
+[source,red]
+----
+readme-icon: select tv-icons 'markdown
+readme: tv-node/icon "README.md" readme-icon
+----
+
+Filesystem nodes (`fs? yes`) without a custom `icon` automatically use `folder-closed` while collapsed and `folder-open` while expanded. Folders whose read fails use `folder-disabled`.
+
+A node can also show one or more right-aligned badges:
+
+[source,red]
+----
+node: tv-node/meta "main.red" "1.2 KB"
+row:  tv-node/meta "Cash" ["100" "250"]
+----
+
+In block data, `+` sets them inline: `["main.red" + "1.2 KB" 'folder-closed]` or `["Cash" + ["100" "250"]]`. Each block item is drawn in its own right-aligned column. Columns are at least `meta-w` pixels wide and widen to fit long values.
+
+=== Selection and Focus
+
+Selection and keyboard focus are separate:
+
+* `face/selected` is the latest selected node map, or `none`. After Select All it is the last selected row.
+* `face/ui/selected` contains selected node IDs.
+* `face/ui/focused` is the ID with keyboard focus or `none`.
+
+`face/selected` is a convenience reference, not the full multi-selection. Ctrl+click toggles a node in the selection and moves the selection anchor. Shift+click replaces the selection with the visible-row range from the anchor. **Select All** selects visible, unlocked rows, not collapsed descendants. Locked rows are skipped. By default, moving focus with the keyboard does not change selection; set `selection-follows-focus?` to `yes` to make it do so. Collapsing a branch moves hidden focus to the collapsed branch and removes hidden rows from the selection.
+
+`get-selected face` returns `none`, a single label string, or a block of labels. `get-selected/details face` returns rows of `[id text leaf|branch]`.
+
+=== Row Actions
+
+Row action toggles are off by default. Enable them independently:
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [
+    eye-toggle?: yes
+    lock-toggle?: yes
+]
+----
+
+* The **eye** (`eye-toggle?`) flips the row's own `node/visible?`. A hidden row
+  stays in place, dims, and shows the eye-off icon. Hiding a branch also dims
+  its descendants but does not change their own `visible?` flags. A descendant
+  with its own flag still set to visible keeps the open-eye icon while its row
+  is dimmed to show that an ancestor is suppressing it.
+* The **lock** (`lock-toggle?`) flips `node/locked?`. A locked node cannot be
+  selected, checked, or activated. Lock is inherited by descendants;
+  inherited-locked rows are dimmed, and their checkboxes are dimmed and
+  read-only. The lock icon distinguishes states: explicit lock shows the red
+  locked icon (`#FF0000`), inherited-only lock shows the gray unlocked icon
+  (`#2D2D2D`) with a small red up-arrow at its center, and explicit plus
+  inherited lock shows the red locked icon with its body widened 1px outward
+  on each side and the red up-arrow.
+
+Clicking either action does **not** change the active selection or roving focus.
+Set initial state on the node map:
+
+[source,red]
+----
+node: tv-node "secret.txt"
+node/locked?: yes
+node/visible?: no
+----
+
+Programmatic toggles:
+
+[source,red]
+----
+t/actors/toggle-lock t node-id
+t/actors/toggle-visible t node-id
+----
+
+With both options off, no action space is reserved and row labels keep the original alignment.
+
+=== Checkboxes
+
+Set the `checkmark?` option to `yes` (or `true`) and every visible row gets a checkbox beside its label, branches and leaves alike:
+
+[source,red]
+----
+view [
+    t: tree-view 300x200 data ["one" "two" "three"] with [checkmark?: yes]
+]
+----
+
+Clicking a checkbox ticks or unticks that one node; it does not change the selection. With the tree focused, Space ticks or unticks the focused row. `get-checked face` returns a block of `[id text leaf|branch]` rows for every ticked node, in the order the boxes were ticked. The **Checkbox** context submenu offers **Check All**, **Clear All**, **Check All in Branch**, and **Clear All in Branch**; the branch items act on the focused node and all its descendants, including collapsed ones. When `checkmark?` is off, the Checkbox submenu is left out of the menu (Red menus have no disabled state). Ticks are UI state (`face/ui/checked`, a block of IDs), so removing a node leaves no stale tick behind; IDs that no longer exist are skipped. Override `on-check-change` and read `face/evt` (`[node checked?]`) to react to a tick.
+
+Locked rows, including descendants that inherit a lock, draw a dimmed checkbox and ignore clicks, Space, Check All, and Check All in Branch. Clear All and Clear All in Branch leave locked ticks untouched.
+
+=== Basic Tree
+
+[source,red]
+----
+Red [Needs: 'View]
+do %tree-view-template.red
+
+view [
+    title "Basic Tree"
+    t: tree-view 360x320 data [
+        "Vegetable" ["carrot" "potato" "beans" "tomato"]
+        "Fruit" ["apple" "pear" "banana" "kiwi"]
+    ]
+]
+----
+
+=== Tree with Icons
+
+[source,red]
+----
+Red [Needs: 'View]
+do %tree-view-template.red
+
+view [
+    title "Tree with Icons"
+    t: tree-view 360x320 data [
+        "Project" [
+            "Source" [
+                "main.red" 'code
+                "utils.red" 'code
+            ]
+            "Docs" ["readme.md" 'markdown ]
+        ]
+        "Overview.md" 'markdown
+    ]
+]
+----
+
+== Advanced Examples
+
+=== Reacting to Selection Changes
+
+The trailing action block runs on every selection change (mouse, keyboard, Select All, Clear, programmatic set, or a delete that removes selected rows). `face/selected` is the latest selected node or `none`:
+
+[source,red]
+----
+view [
+    t: tree-view 360x320 data nodes [
+        if face/selected [print ["Selected:" face/selected/text]]
+    ]
+]
+----
+
+For the full multi-selection and its mode, override `on-select-change` and read `face/evt`:
+
+[source,red]
+----
+win: layout [t: tree-view 360x320 data nodes]
+
+t/actors/on-select-change: func [face event] [
+    nodes: face/evt/1
+    mode:  face/evt/2
+    print ["Selection mode:" mode "count:" length? nodes]
+    foreach node nodes [print ["  " node/text]]
+]
+
+view win
+----
+
+`face/evt/2` is one of `single`, `additive`, `range`, `select-all`, `deselect`, `set`, or `clear`.
+
+=== Reacting to Expansion and Activation
+
+[source,red]
+----
+win: layout [t: tree-view 360x320 data nodes]
+
+t/actors/on-expand: func [face event] [
+    print ["Expanded:" face/evt/1/text]
+]
+
+t/actors/on-collapse: func [face event] [
+    print ["Collapsed:" face/evt/1/text]
+]
+
+t/actors/on-activate: func [face event] [
+    node:    face/evt/1
+    trigger: face/evt/2        ; enter or dbl-click
+    print ["Activated:" node/text "via" trigger]
+]
+
+view win
+----
+
+`on-toggle` fires before `on-expand` or `on-collapse` and carries `[node expanded?]`.
+
+=== Adding, Renaming, and Removing Nodes
+
+[source,red]
+----
+win: layout [t: tree-view 360x320 data nodes]
+view win
+
+project: t/data/1
+source:  project/children/1
+
+; append a leaf to a branch
+leaf: tv-node "CHANGELOG.md"
+t/actors/add-node t source/id leaf
+
+; insert at a one-based position
+first-child: tv-node "bootstrap.red"
+t/actors/add-node/index t source/id first-child 1
+
+; rename and remove
+t/actors/rename-node t leaf/id "CHANGELOG.txt"
+t/actors/remove-node t leaf/id
+----
+
+`rename-node` rejects a duplicate sibling label and returns `no`. The inline editor applies the same rule.
+
+=== Drag-and-Drop Reordering
+
+Drag-and-drop is mouse-driven; there is no public `start-drag` actor. Programmatic moves use `move-node`.
+
+* Drag a node onto a branch label to insert it as the branch's first child.
+* Drag a branch onto another branch's caret to insert it as a peer directly after that branch.
+* Drop on a leaf's upper or lower half to place the dragged node before or after it.
+* Drop below the rows to append it at the root.
+* Branches cannot be moved into their own descendants.
+
+[source,red]
+----
+; move a node into a branch
+t/actors/move-node t node-id target-parent-id
+
+; move it to a one-based position under that parent
+t/actors/move-node/index t node-id target-parent-id 1
+
+; move it to the root
+t/actors/move-node t node-id none
+----
+
+During a drag, a translucent ghost and an insertion line show the operation. Dragging near or beyond the top or bottom edge auto-scrolls the view. Dragging starts from a row label, not its caret. A four-pixel pointer movement threshold distinguishes a drag from a click.
+
+=== Filtering and Search
+
+[source,red]
+----
+; substring filter
+t/actors/set-filter t "read"
+
+; predicate filter
+t/actors/set-filter t func [node] [all [string? node/text  find node/text ".red"]]
+
+; clear
+t/actors/set-filter t none
+----
+
+Filtering highlights matching nodes and expands matching ancestors; it does not hide nonmatching rows. `find-next` cycles through matches and scrolls each into view.
+
+[source,red]
+----
+t/actors/set-filter t "read"
+t/actors/find-next t
+----
+
+`set-filter/scroll-to` scrolls to the first matching leaf:
+
+[source,red]
+----
+t/actors/set-filter/scroll-to t "readme"
+----
+
+=== A Custom Context Menu
+
+The built-in menu is handled by `on-menu`, which delegates to `do-menu` using `event/picked`. Override either actor to customize it:
+
+[source,red]
+----
+win: layout [t: tree-view 360x320 data nodes]
+
+t/actors/on-menu: func [face event] [
+    either event/picked = 'show-help [
+        print "Application help goes here"
+    ] [
+        face/actors/do-menu face event
+    ]
+]
+
+view win
+----
+
+== Programming Considerations
+
+=== Rendering Model and State
+
+The tree is drawn with Draw commands, not with one face per row. When rows or content change, the widget:
+
+. Rebuilds `face/visible-rows` by walking the model and the expansion map.
+. Measures the content width for the horizontal scrollbar, reusing cached text widths.
+. Clamps the scroll offsets.
+. Rebuilds `face/draw` and calls `show`.
+
+Selection, focus, and checkbox changes only clamp and redraw. Only visible rows are drawn. `refresh` rebuilds rows and content; `redraw` redraws the current rows. Call `face/actors/refresh face` after changing visual facets at runtime.
+
+=== Model and UI State
+
+The model and the view state are deliberately separate:
+
+* The model is the nested `face/data` tree of node maps.
+* UI state lives in `face/ui`: `expanded` (map of ID to logic), `selected` (block of IDs), `checked` (block of IDs for ticked checkboxes), `focused` (ID or none), and `filter` (string, the word `predicate`, or none).
+* Derived state lives in `face/visible-rows` (block of `[node depth hidden? locked? inherited-hidden?]`) and `face/parent-of` (map of ID to parent node).
+
+This split means you can expand, collapse, select, and filter without mutating the node maps. It also means a node's `expanded?` field is only an initial hint; the runtime state is `face/ui/expanded`.
+
+=== Special Variables in Actors and Hooks
+
+[cols="2,3", options="header"]
+|===
+| Variable | Meaning
+
+| `face/data`
+| Normalized block of root node maps.
+
+| `face/selected`
+| Latest selected node map, or `none`.
+
+| `face/ui/expanded`
+| Map of node ID to expansion logic.
+
+| `face/ui/selected`
+| Block of selected node IDs.
+
+| `face/ui/checked`
+| Block of ticked checkbox node IDs (only populated when `checkmark?` is on).
+
+| `face/ui/focused`
+| Focused node ID, or `none`.
+
+| `face/ui/filter`
+| Active filter string, the word `predicate`, or `none`.
+
+| `face/evt`
+| Payload of the most recent emitted event. Set by `emit` before the hook runs.
+
+| `face/visible-rows`
+| Block of `[node depth hidden? locked? inherited-hidden?]` rows for the currently visible flattened tree.
+
+| `face/parent-of`
+| Map of node ID to parent node map. Internal, but useful for lookups.
+
+| `face/anchor-id`
+| Selection anchor used by Shift+click ranges.
+
+| `face/renaming-id`
+| ID of the node being renamed inline, or `none`.
+
+| `face/rename-editor`
+| The temporary `field!` used for inline renaming, or `none`.
+
+| `face/filter-direct`
+| Block of IDs that match the filter directly.
+
+| `face/filter-ancestor`
+| Block of ancestor IDs of matches; these are expanded while filtering.
+
+| `face/colors`
+| Map of color names to tuples. See <<_color_keys>>.
+
+| `face/scroll-x`, `face/scroll-y`
+| Current scroll offsets in pixels.
+
+| `face/content-width`
+| Measured width of the widest visible row, used by the horizontal scrollbar.
+
+| `face/row-height`
+| Current row height in pixels.
+
+| `face/hovered-id`
+| ID of the row under the pointer, or `none`.
+
+| `face/dragging`
+| Active scrollbar drag (`vbar`, `hbar`), or `none`.
+
+| `face/drag-active?`, `face/drag-source-id`, `face/drag-pointer`, `face/drop-indicator`
+| Drag-and-drop state. Internal.
+
+| `face/error-flash-id`, `face/error-flash-on?`, `face/error-flash-step`
+| Red flash state for failed folder reads. Internal.
+
+| `face/expand-queue`, `face/expand-folders`, `face/expand-rows`, `face/expand-window`, `face/expand-status`
+| Progressive expand-all state: pending `[node depth]` pairs, branches processed, row budget used, the message window, and its status text. Internal.
+|===
+
+=== Node Lookup and Helper Functions
+
+The following helpers are methods on `face/actors`:
+
+* `node-by-id face id` — return the node map for an ID, or `none`.
+* `visible-ids face` — block of IDs in visible order.
+* `selected-nodes face` — block of selected node maps.
+* `node-path face/data id path` — block of ancestor IDs from root to the node. Internal.
+* `node-index nodes id` — one-based position of a node among its siblings. Internal.
+* `node-icon-for face node` — the icon that will be drawn for a node.
+* `rename-editor-box face node` — geometry of the inline rename editor, or `none`.
+* `name-conflict? face id new-label` — whether a sibling already uses the label. Internal.
+* `text-width face text` — measured text width. Internal.
+* `compute-content-width face` — recompute the horizontal content width. Internal.
+
+=== Actors
+
+Call actors as `face/actors/name face ...`. The main actions are:
+
+==== Focus and expansion
+
+* `focus-node face id` — focus a node and expand the path to it (including the node, so focusing a branch opens it).
+* `focus-first face`, `focus-last face`, `focus-next face`, `focus-prev face`.
+* `focus-parent face id`, `type-ahead face query` (prefix search among visible labels).
+* `expand face id`, `collapse face id`, `toggle-expand face id`,
+  `expand-path face ids`, `expand-all face`, `collapse-all face`.
+
+==== Selection
+
+* `tv-select face node event`; `/additive` and `/range` can be used instead of mouse modifiers.
+* `deselect face id`, `toggle-select face id`, `select-all face`,
+  `clear-selection face`.
+* `set-selected-ids face ids` sets selection from a block of IDs.
+
+==== Add, remove, and move
+
+* `add-node face parent-id node` appends a node; `parent-id` of `none` means root. `/index idx` inserts at a one-based position.
+* `add-leaf face` implements Insert's type-matching behavior: a peer branch after a focused branch, or a peer leaf after a focused leaf. With no focus, it adds a root leaf.
+* `add-leaf-only face` always adds a leaf: a child leaf of a focused branch, or a peer after a focused leaf.
+* `add-branch-only face` adds a peer branch after the focused node, at the same level.
+* `convert-leaf-to-branch face id` converts a leaf to an expandable branch.
+* `remove-node face id` removes one node and its subtree.
+* `remove-selected-nodes face` removes selected nodes, or the focused node if selection is empty. When a selected ancestor contains another selected node, only the ancestor is removed.
+* `move-node face id target-parent-id`; `/index idx` chooses the insertion position. A target parent of `none` means root. Moves into the node's own subtree are rejected.
+
+==== Rename
+
+* `start-rename face id`, `commit-rename face`, `cancel-rename face id`,
+  `rename-node face id new-label`.
+* `rename-node` and the inline editor reject a duplicate sibling label.
+  Inline edits are trimmed; an empty name cancels. Enter commits, Escape
+  cancels, and clicking away commits.
+
+==== Filter and search
+
+* `set-filter face string` searches node labels for a substring.
+* `set-filter face predicate` calls the function with each node map; truthy results are matches.
+* `set-filter face none` clears the filter.
+* `/scroll-to` scrolls to the first matching leaf, if any.
+* `filter face string` is the internal string filter; `set-filter` calls it.
+* `request-filter face` opens the prefilled search prompt.
+* `find-next face` cycles through matching nodes and scrolls each into view.
+* `scroll-to-node face id` scrolls a visible node into view.
+
+==== Activation and display
+
+* `activate face id trigger` emits `on-activate` with the node and trigger. The trigger is usually the word `enter` or `dbl-click`, but any value is passed through.
+* `refresh face` rebuilds visible rows, clamps scrolling, and redraws.
+* `show-help face` opens the help popup.
+* `guide-lines-show face` / `guide-lines-hide face` turn `guide-lines?` on or off and refresh the live tree.
+* `toggle-visible face id` flips a row's `visible?` flag.
+* `toggle-lock face id` flips a row's `locked?` flag; descendants inherit the lock.
+* `save-tree face` opens a save dialog and writes the tree as a `.red` data block. It does nothing when the tree contains filesystem nodes.
+
+=== Event Hooks
+
+Override hooks on the face, for example:
+
+[source,red]
+----
+t/actors/on-activate: func [face event] [
+    node: face/evt/1
+    print ["Activated:" node/text "via" face/evt/2]
+]
+----
+
+For hooks emitted by the widget, the payload is in `face/evt`; the `event` argument may be `none`. Payloads are:
+
+[cols="1,2", options="header"]
+|===
+| Hook | `face/evt` payload
+
+| `on-focus-change`
+| `[node previous-node]`
+
+| `on-select-change`
+| `[selected-nodes meta]`
+
+| `on-check-change`
+| `[node checked?]`
+
+| `on-expand`, `on-collapse`
+| `[node]`
+
+| `on-toggle`
+| `[node expanded?]`
+
+| `on-activate`
+| `[node trigger]`, where trigger is `enter` or `dbl-click`
+
+| `on-node-add`
+| `[node parent-id]`
+
+| `on-node-remove`
+| `[node]` for each removed top-level node
+
+| `on-node-move`
+| `[node old-parent-id new-parent-id index]`
+
+| `on-rename-start`
+| `[node]`
+
+| `on-rename-commit`
+| `[node old-label new-label]`
+
+| `on-rename-cancel`
+| `[node]`
+
+| `on-filter-change`
+| `[query matching-ids]`
+|===
+
+`meta` values for selection changes include `single`, `additive`, `range`,
+`select-all`, `deselect`, `set`, and `clear`. The trailing action block on
+`tree-view` is the default `on-change` action and runs after every selection
+change, with `face/selected` set to the latest selected node or `none`. The `index` in `on-node-move` is `none` when the node was appended.
+
+The built-in menu is handled by `on-menu`, which delegates to `do-menu` using
+`event/picked`. Override either actor if the application needs custom menu
+handling. Use `on-select-change` and `face/evt` when the full multi-selection
+and its mode are needed.
+
+=== Node Identity
+
+IDs are assigned by `tv-node` from a global counter and never change during a rename or a leaf-to-branch conversion. The UI state (`expanded`, `selected`, `focused`, filter matches) is keyed by ID. Two consequences follow:
+
+* Build nodes with `tv-node` or `tv-from-block`; a hand-built map without an `id` will not participate correctly in UI state.
+* Do not reuse an ID for a different node. If you copy a node map, give the copy a fresh ID.
+
+=== Function Applicability Matrix
+
+The following table shows where each capability is available:
+
+[cols="2,1,1,1,1", options="header"]
+|===
+| Feature | Actor | Mouse | Keyboard | Context menu
+
+| Focus a node
+| `focus-node`, `focus-first`, `focus-last`, `focus-next`, `focus-prev`, `focus-parent`
+| Click a label
+| Arrows, Home/End, Page Up/Down
+| —
+
+| Expand or collapse
+| `expand`, `collapse`, `toggle-expand`
+| Click a caret
+| Right/Left, `+`, `-`
+| Expand/Collapse Branch, Expand/Collapse All
+
+| Expand a path
+| `expand-path`
+| —
+| —
+| —
+
+| Select
+| `tv-select`, `deselect`, `toggle-select`, `select-all`, `clear-selection`, `set-selected-ids`
+| Click, Ctrl+click, Shift+click
+| Space (ticks when checkboxes are on), Enter, Ctrl+A, Esc
+| Select All, Deselect All
+
+| Activate
+| `activate`
+| Double-click
+| Enter
+| —
+
+| Add leaf
+| `add-leaf`, `add-leaf-only`
+| —
+| Insert
+| Add Leaf
+
+| Add branch
+| `add-branch-only`
+| —
+| —
+| Add Branch
+
+| Convert leaf to branch
+| `convert-leaf-to-branch`
+| —
+| —
+| Convert Leaf to Branch
+
+| Rename
+| `start-rename`, `commit-rename`, `cancel-rename`, `rename-node`
+| —
+| F2
+| Rename
+
+| Remove
+| `remove-node`, `remove-selected-nodes`
+| —
+| Delete
+| Remove
+
+| Move
+| `move-node`
+| Drag-and-drop
+| —
+| —
+
+| Filter
+| `set-filter`, `request-filter`
+| —
+| Alt+F3
+| Search
+
+| Find next
+| `find-next`
+| —
+| F3
+| Find Next
+
+| Clear filter
+| `set-filter face none`
+| —
+| Shift+F3
+| Clear Search
+
+| Help
+| `show-help`
+| —
+| F1
+| Help Documentation
+
+| Refresh file list
+| `refresh-file-list`
+| —
+| F5
+| Refresh File List (filesystem trees only)
+|===
+
+==== Legend
+
+* ✓ = Available
+* — = Not available through that path
+
+=== Layout and Scroll Facets
+
+The default layout facets are:
+
+[cols="1,1,2", options="header"]
+|===
+| Facet | Default | Purpose
+
+| `pad`
+| `3`
+| Left and right padding.
+
+| `indent`
+| `18`
+| Horizontal indent per depth level.
+
+| `caret-w`
+| `16`
+| Width reserved for the expand/collapse caret (16px for the new icon pack).
+
+| `gap`
+| `5`
+| Gap between caret, action icons, icon, and label.
+
+| `action-w`
+| `16`
+| Width of each inline action icon.
+
+| `action-gap`
+| `2`
+| Gap between the eye and lock action icons.
+
+| `icon-w`
+| `16`
+| Width reserved for an icon.
+
+| `meta-w`
+| `70`
+| Minimum width of each block badge column; a column widens to fit its longest value.
+
+| `row-height`
+| `22`
+| Row height in pixels. Compact density uses `18`.
+
+| `row-vpad`
+| `4`
+| Vertical padding inside a row.
+
+| `vbar-size`
+| `18`
+| Vertical scrollbar width.
+
+| `hbar-size`
+| `18`
+| Horizontal scrollbar height.
+
+| `track-size`
+| `18`
+| Scrollbar track thickness.
+
+| `thumb-size`
+| `10`
+| Scrollbar thumb thickness.
+
+| `thumb-radius`
+| `1.5`
+| Thumb corner radius.
+
+| `scroll-gap`
+| `0`
+| Gap between the scrollbar and the edge.
+
+| `scroll-end-gap`
+| `4`
+| Gap at the ends of a scrollbar.
+|===
+
+Set instance facets before showing the face, or call `face/actors/refresh face` after changing visual facets at runtime.
+
+== Menu System
+
+The tree provides a context menu accessible by right-clicking the tree. Menu actions operate on the focused node; click a label first to set focus. Red menus have no disabled state, so a capability that is off is left out of the menu entirely. Set `editable?: no` to drop all edit items, or an individual flag (`addable?`, `renamable?`, `removable?`, `movable?`, `convertible?`, `filterable?`, `expand-all?`, `activatable?`) to drop just its items. `context-menu?: no` removes the menu altogether.
+
+=== Context Menu
+
+The built-in menu is:
+
+* **Search** (Alt+F3) — open the search prompt.
+* **Find Next** (F3) — focus and scroll to the next match.
+* **Clear Search** (Shift+F3) — clear the filter.
+* **Add Branch** — add a peer branch after the focused node.
+* **Add Leaf** — add a child leaf to a focused branch, or a peer leaf after a focused leaf.
+* **Convert Leaf to Branch** — convert the focused leaf to an empty, expandable branch while preserving its ID and label.
+* **Expand Branch**, **Collapse Branch**.
+* **Expand All** (+), **Collapse All** (-).
+* **Select All** (Ctrl+A), **Deselect All** (Esc).
+* **Checkbox** submenu — **Check All**, **Clear All**, **Check All in Branch**, **Clear All in Branch**. The branch items act on the focused node and all its descendants. The submenu is only present when `checkmark?` is on.
+* **Rename** (F2), **Remove** (Del).
+* **Guide Lines** submenu — **show** draws the `├──` / `└──` / `│` connectors on the live tree; **hide** removes them.
+* **Save** — write the tree to a `.red` data file. Left out for filesystem trees.
+* **Refresh File List** (F5) — re-read loaded folders from disk. Only shown for filesystem trees.
+* **Help Documentation** (F1).
+
+=== Menu Actions
+
+The menu words map directly to actors in `do-menu`:
+
+[cols="1,2", options="header"]
+|===
+| Menu word | Actor called
+
+| `add-branch-only`
+| `add-branch-only face`
+
+| `add-leaf-only`
+| `add-leaf-only face`
+
+| `convert-leaf-to-branch`
+| `convert-leaf-to-branch face face/ui/focused`
+
+| `rename`
+| `start-rename face face/ui/focused`
+
+| `remove-leaf`
+| `remove-selected-nodes face`
+
+| `expand-all`, `collapse-all`
+| `expand-all face`, `collapse-all face`
+
+| `expand-branch`, `collapse-branch`
+| `expand face face/ui/focused`, `collapse face face/ui/focused`
+
+| `select-all`, `deselect-all`
+| `select-all face`, `clear-selection face`
+
+| `check-all`, `uncheck-all`
+| `check-all face`, `uncheck-all face`
+
+| `check-branch`, `uncheck-branch`
+| `check-branch face`, `uncheck-branch face` (focused node and its descendants)
+
+| `show-help`
+| `show-help face`
+
+| `request-filter`
+| `request-filter face`
+
+| `find-next`
+| `find-next face`
+
+| `clear-filter`
+| `set-filter face none`
+
+| `guide-lines-show`
+| `guide-lines-show face` — turns `guide-lines?` on and refreshes
+
+| `guide-lines-hide`
+| `guide-lines-hide face` — turns `guide-lines?` off and refreshes
+
+| `save`
+| `save-tree face` — prompts for a `.red` path and saves the tree data
+
+| `refresh-file-list`
+| `refresh-file-list face` — re-reads loaded filesystem folders from disk
+|===
+
+If no node is focused, Add Branch adds a root branch and Add Leaf adds a root leaf. Empty branches use `lazy?` to display an expand caret.
+
+=== Customizing the Menu
+
+Override `on-menu` to intercept picks and delegate the rest:
+
+[source,red]
+----
+t/actors/on-menu: func [face event] [
+    switch/default event/picked [
+        show-help [print "custom help"]
+    ] [
+        face/actors/do-menu face event
+    ]
+]
+----
+
+You can also replace the `menu` facet in a `with` block; the words in the menu block are passed to `do-menu` as `event/picked`.
+
+== Data Types
+
+The node model uses the following types.
+
+=== Node Field Types
+
+[cols="1,2,2", options="header"]
+|===
+| Field | Type | Notes
+
+| `id`
+| `integer!`
+| Auto-assigned, stable.
+
+| `text`
+| `string!`
+| `tv-node` requires a string; `tv-from-block` uses `form`.
+
+| `icon`
+| `none!` or `image!`
+| Draw as a 16×16 image.
+
+| `meta`
+| `none!`, `string!`, or `block!`
+| String badge after the label; a block is one right-aligned column per item.
+
+| `children`
+| `block!`
+| May be empty.
+
+| `data`
+| any type
+| Application payload; a `file!` for filesystem nodes.
+
+| `fs-path`
+| `file!` or `none!`
+| The disk path this node represents; drives real add/rename/move/remove.
+
+| `lazy?`, `fs?`, `expanded?`, `loaded?`, `loading?`
+| `logic!`
+| Flags.
+
+| `error?`
+| `none!` or `string!`
+| Reserved; current read failures flash instead.
+|===
+
+`text` is always coerced with `form` when built by `tv-from-block` or by the filesystem loader, so integers and other values become strings.
+
+== Node Types
+
+=== Leaf Nodes
+
+A leaf has no children, `lazy?` is false, and `fs?` is false. It has no caret. Clicking selects it; double-click or Enter activates it.
+
+[source,red]
+----
+leaf: tv-node "README.md"
+----
+
+=== Branch Nodes
+
+A branch has a non-empty `children` block, or `lazy?`/`fs?` is true. It shows an expand control: the `tv-icons` caret (`caret-right` when collapsed, `caret-down` when expanded) or a boxed +/- when `branch-plus-minus?` is on. Expanding reveals its children in the flattened view.
+
+[source,red]
+----
+branch: tv-node/children "Source" reduce [tv-node "main.red"]
+----
+
+=== Lazy Branches
+
+A lazy branch is empty but expandable. It is the right choice when children will be supplied later by application code. It shows an expand control (caret icon, or boxed +/- with `branch-plus-minus?`).
+
+[source,red]
+----
+branch: tv-node/lazy "Tests"
+----
+
+Expanding a lazy branch flips its expanded state and emits `on-expand`; it does not fetch children.
+
+=== Filesystem Nodes
+
+A filesystem node has `fs? yes` and a `file!` (or `url!`) in `data`. Expanding it reads the directory synchronously and creates child nodes. Subdirectories are lazy filesystem nodes; files are leaves.
+
+[source,red]
+----
+root: tv-fs-node %/C/Users
+----
+
+=== Error Nodes
+
+A folder that cannot be read is converted to a non-expandable node:
+
+* `fs?` and `lazy?` are cleared.
+* The `folder-disabled` icon is used if the icon pack is loaded.
+* The row flashes red four timer steps.
+
+The `error?` field is reserved for a future error message; it is not populated by the current loader.
+
+== Icons and Badges
+
+=== The Icon Pack
+
+`tree-view-icons.red` defines `tv-icons` (a map) and loads **every `.png` file
+in the `icons/` folder** automatically. Each key is the literal file name
+without the `.png` extension:
+
+[source,red]
+----
+%icons/folder-open.png   ->  select tv-icons 'folder-open
+%icons/zip.png           ->  select tv-icons 'zip
+%icons/server.png        ->  select tv-icons 'server
+%icons/caret-right.png   ->  select tv-icons 'caret-right
+----
+
+The template includes the file automatically. Adding a new PNG to `icons/`
+makes it available under its file-name word after reloading the template; no
+manual map entries are needed. The map currently contains all 112 PNGs.
+
+`caret-right` and `caret-down` are the expand/collapse indicators drawn on branch rows when `branch-plus-minus?` is off (boxes are drawn instead when it is on).
+`eye` / `eye-off` and `locked` / `unlocked` are the inline row-action icons.
+`locked` is red (`#FF0000`), `unlocked` is gray (`#2D2D2D`), and an inherited
+lock overlays a small red up-arrow centered in the lock body.
+
+=== Assigning Icons
+
+Assign an image to `node/icon`:
+
+[source,red]
+----
+node: tv-node "main.red"
+node/icon: select tv-icons 'code
+----
+
+Or use the constructor refinement:
+
+[source,red]
+----
+node: tv-node/icon "main.red" select tv-icons 'code
+----
+
+In a `tv-from-block` tree, put the icon key as a literal word after the label or its children:
+
+[source,red]
+----
+roots: tv-from-block [
+    "Source" 'folder-open [
+        "main.red" 'code
+        "README.md" 'markdown
+    ]
+]
+----
+
+=== Filesystem Icons
+
+Filesystem nodes without a custom icon use:
+
+* `folder-closed` while collapsed.
+* `folder-open` while expanded.
+* `folder-disabled` after a failed read.
+
+The automatic icon is resolved at draw time by `node-icon-for`, so changing `expanded` updates the icon on the next refresh.
+
+=== Badges
+
+`node/meta` draws a string badge just after its label. A block gives one right-aligned column per item; all block rows start their columns at the same x so values line up:
+
+[source,red]
+----
+node: tv-node/meta "main.red" "1.2 KB"
+row:  tv-node/meta "Cash" ["100" "250"]
+----
+
+In a block, put `+` and the badge after the label:
+
+[source,red]
+----
+roots: tv-from-block [
+    "main.red" + "1.2 KB" 'folder-closed
+    "Cash" + ["100" "250"]
+]
+----
+
+`meta-w` is the minimum width of each block column; a column widens to fit its longest visible value. Long badges therefore extend the content width, and the horizontal scrollbar can reach them. Set `meta-w` in a `with` block to change the default look.
+
+Badges are not underlined by default. Wrap part or all of one in `<u>...</u>` to underline it, for example `"<u>Debit</u>"` for a column heading. The tags are stripped before the badge is measured, so column alignment does not change. Labels accept the same markup.
+
+This is meant for headings: underline a whole badge or a whole label. It is not designed for complex mixes of underlined and plain runs inside one string. An opening `<u>` with no closing `</u>` underlines the rest of the string.
+
+== Lazy and Filesystem Nodes
+
+=== Creating a Filesystem Root
+
+Pass a folder as `data`:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %/C/Users]
+----
+
+Or build the node yourself:
+
+[source,red]
+----
+root: tv-fs-node what-dir
+view [t: tree-view 320x400 data reduce [root]]
+----
+
+`tv-normalize-data` dirizes the path, so `%folder` and `%folder/` behave the same.
+
+=== Lazy Loading
+
+Folder contents are read synchronously when the node is expanded:
+
+[source,red]
+----
+t/actors/expand t root/id
+----
+
+`expand` calls `load-children`, which sets `loading?` to true, reads the directory, appends child nodes, sets `loaded?` to true, and refreshes. The row shows an ellipsis while loading.
+
+`expand-all` expands in timer-driven slices instead of blocking: each tick loads a batch of unloaded filesystem directories, redraws, and updates an **Expand All** message window showing `Expanding… N branches`. When the job finishes under the row limit the window closes itself; if it stops at 10,000 visible rows (or 32 levels deep) the window stays open with the stop message and a **Close** button. Closing that window, Esc, `-`, or starting another expand-all cancels the job.
+
+=== Load Failures
+
+If `read` fails:
+
+* The node stops being expandable (`fs?` and `lazy?` are cleared).
+* `loaded?` remains false.
+* The `folder-disabled` icon is used when the icon pack is available.
+* The row flashes red four timer steps.
+
+Some Windows builds report an empty directory as a read error with a "folder is empty" message. The loader treats that as a successful empty folder.
+
+=== Limitations
+
+* Reads are synchronous; a slow or network path blocks the UI while expanding.
+* Asynchronous loading is not implemented.
+* `lazy?` marks a node expandable but does not fetch data by itself.
+* `expand-all` runs in slices but each directory read is still synchronous; a slow network path can still stall a tick.
+* `expand-all` stops at 10,000 visible rows and 32 levels deep.
+
+== Ordering and Moving Nodes
+
+=== Model Order
+
+The display order is the order of nodes in `face/data` and in each node's `children` block. There is no separate sort key and no automatic sorting. Reorder by moving nodes.
+
+=== Moving Nodes Programmatically
+
+[source,red]
+----
+; append to a branch
+t/actors/move-node t id parent-id
+
+; insert at a one-based position
+t/actors/move-node/index t id parent-id 1
+
+; move to the root, appended
+t/actors/move-node t id none
+----
+
+`move-node` removes the node from its old parent and inserts it under the target. It emits `on-node-move` with `[node old-parent-id new-parent-id index]`. The index is `none` when the node was appended.
+
+=== Drag-and-Drop
+
+Dragging starts from a row label, not its caret. A four-pixel movement threshold distinguishes a drag from a click.
+
+The drop rules are:
+
+[cols="2,2", options="header"]
+|===
+| Drop target | Result
+
+| A branch label
+| Insert as the branch's first child.
+
+| A branch caret
+| If the dragged node is a branch, insert it as a peer directly after that branch.
+
+| A leaf's upper half
+| Insert before the leaf.
+
+| A leaf's lower half
+| Insert after the leaf.
+
+| Below the rows
+| Append at the root.
+|===
+
+A leaf dropped on a branch's caret becomes that branch's first child. A branch cannot be dropped into its own descendants. During a drag, a translucent ghost follows the pointer and an insertion line shows the destination. Dragging near or beyond the top or bottom edge auto-scrolls.
+
+=== Insertion Rules
+
+* `add-node` appends by default; `/index` inserts at a one-based position.
+* `add-leaf` (Insert key) adds a peer after the focused node, matching its type: branch for branch, leaf for leaf. With no focus, it adds a root leaf.
+* `add-leaf-only` adds a child leaf to a focused branch, or a peer leaf after a focused leaf. With no focus, it adds a root leaf.
+* `add-branch-only` adds a peer branch after the focused node. With no focus, it adds a root branch.
+
+New nodes are named `"new-<time>"` by the menu actions.
+
+=== Cycle Protection
+
+`move-node` and drag-and-drop reject a move when the target is the node itself or a descendant of the node. Rejected moves do nothing and emit no event.
+
+== Filtering and Search
+
+=== Applying Filters
+
+`set-filter` accepts a string, a predicate function, or `none`:
+
+[source,red]
+----
+t/actors/set-filter t "read"
+t/actors/set-filter t func [node] [find node/text ".red"]
+t/actors/set-filter t none
+----
+
+==== Filter Criteria Format
+
+A string filter matches when the string appears anywhere in the node's label (`form node/text`). Matching is case-insensitive (Red `find` default). Direct matches are recorded in `face/filter-direct`; matching nodes and their ancestors are recorded in `face/filter-ancestor` and expanded so the matches are visible. Nonmatching rows are not hidden.
+
+==== Predicate Filters
+
+A predicate receives each node map and returns a truthy value for a match:
+
+[source,red]
+----
+t/actors/set-filter t func [node] [
+    all [
+        string? node/text
+        find node/text ".red"
+    ]
+]
+----
+
+The predicate is stored as the word `predicate` in `face/ui/filter`; the matching IDs are still recorded in `face/filter-direct`.
+
+=== Search
+
+* `request-filter` opens a prompt prefilled with the current string filter and titled "Tree Filter".
+* `find-next` cycles through `face/filter-direct`, focuses the next match, and scrolls it into view. It wraps to the first match.
+* `set-filter/scroll-to` scrolls to the first matching leaf.
+
+Keyboard: Alt+F3 opens the prompt, F3 finds the next match, Shift+F3 clears the filter.
+
+=== Removing Filters
+
+[source,red]
+----
+t/actors/set-filter t none
+----
+
+Clearing the filter clears the match lists but leaves the current expansion state as it is. It emits `on-filter-change` with `[none copy []]`.
+
+== Scrolling and Viewport
+
+=== Mouse Wheel
+
+* Wheel scrolls vertically by one row per notch.
+* Shift+wheel scrolls horizontally by 20 pixels per notch.
+
+=== Scrollbars
+
+The tree draws a vertical and a horizontal scrollbar in Draw. Both are always present.
+
+* Click the track above or below the thumb to page by one viewport.
+* Drag the thumb to scroll.
+* Hovering a thumb uses the active color.
+
+The scrollbars are tunable with `vbar-size`, `hbar-size`, `track-size`, `thumb-size`, `thumb-radius`, `scroll-gap`, and `scroll-end-gap`.
+
+=== Keyboard
+
+Arrow keys move focus and scroll the focused row into view. Page Up and Page Down move by one viewport page. Home and End jump to the first and last visible rows without expanding closed branches.
+
+=== Programmatic Scrolling
+
+* `scroll-to-node face id` scrolls a visible node into view.
+* `focus-node face id` expands ancestors, focuses the node, and reveals it.
+* `refresh face` clamps both scroll offsets to the valid range.
+
+There is no public "scroll to pixel" actor; set `face/scroll-x` or `face/scroll-y` and call `refresh`.
+
+== Renaming Nodes
+
+=== Inline Rename
+
+`start-rename face id` focuses the node, reveals it, and opens a native `field!` over the label. The field is added to the tree's parent pane and positioned with `rename-editor-box`.
+
+[source,red]
+----
+t/actors/start-rename t node-id
+----
+
+The editor is prefilled with the current label and copies the tree's font. While the editor is open, `face/renaming-id` is the node ID and `face/rename-editor` is the field.
+
+=== Commit and Cancel
+
+* Enter commits (`commit-rename`).
+* Escape cancels (`cancel-rename`).
+* Clicking away commits.
+* An empty or whitespace-only label cancels.
+
+`commit-rename` trims the text, rejects a duplicate sibling label by refocusing the editor, and otherwise calls `rename-node`.
+
+`rename-node face id new-label` sets the label directly, emits `on-rename-commit` with `[node old new]`, and returns `no` on a duplicate sibling.
+
+=== Rename Validation
+
+A new label must not duplicate an existing sibling under the same parent. The check is case-insensitive (Red string `=`) and applies to both the inline editor and `rename-node`. Labels are trimmed; `rename-node` rejects an empty result with `no`. Renaming preserves the node ID, children, data, icon, and badge.
+
+=== Programmatic Rename
+
+[source,red]
+----
+t/actors/rename-node t node-id "new-name.md"
+----
+
+If an inline editor is open on the same node, `rename-node` closes it without re-committing.
+
+== Keyboard Navigation
+
+Keyboard handling requires the tree to have focus. Any click inside the tree (a row, a caret, or a scrollbar) gives it focus; otherwise call `set-focus` on the face.
+
+=== Movement Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Up / Down
+| Move focus by one visible row.
+
+| Home / End
+| Focus the first / last visible row.
+
+| Page Up / Page Down
+| Move focus by one viewport page.
+|===
+
+=== Expansion Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Right
+| Expand a collapsed branch; otherwise move to the next visible row.
+
+| Left
+| Collapse an expanded branch; otherwise move focus to its parent when the parent is visible.
+
+| `+` / `=` (Shift) / numpad `+`
+| Expand all.
+
+| `-` / numpad `-`
+| Collapse all.
+|===
+
+`expand-all` loads directories progressively, up to 10,000 rows and 32 levels deep. Esc cancels it.
+
+=== Selection Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Space
+| Select the focused node (single selection). When `checkmark?` is on, tick or untick the focused node instead. Locked rows ignore this.
+
+| Enter
+| Select and activate the focused node. Locked rows ignore this.
+
+| Ctrl+A
+| Select all visible, unlocked rows.
+
+| Esc
+| Clear selection; if an expand-all is running, stop it instead. While renaming, Escape cancels the edit.
+|===
+
+=== Editing Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Insert
+| Add a peer matching the focused node: branch for branch, leaf for leaf. With no focused node, add a root leaf.
+
+| F2
+| Rename the focused node.
+
+| Delete
+| Remove selected nodes; if none are selected, remove the focused node.
+|===
+
+=== Filesystem Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| F5
+| Refresh File List: re-read loaded filesystem folders from disk. Does nothing on text trees.
+|===
+
+=== Search Keys
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Alt+F3
+| Open the search prompt.
+
+| F3
+| Focus and scroll to the next matching node; wraps to the first match.
+
+| Shift+F3
+| Clear the search filter.
+
+| F1
+| Open the help popup.
+|===
+
+=== Type-Ahead
+
+Printable characters are appended to a buffer and the first visible label starting with the buffer is focused and scrolled into view. The buffer resets when a non-character key is pressed. Matching is case-insensitive and only considers visible rows, so collapsed descendants are skipped.
+
+== File Operations
+
+=== Opening Data Files
+
+A non-folder `file!` is loaded with `load`:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %nodes.red]
+----
+
+The file may contain a block of `label [children...]` pairs, a block of node maps, or a single map. Anything else produces an empty tree.
+
+Loading is synchronous. A large file blocks the UI while it loads.
+
+=== Opening Folders
+
+A folder `file!` becomes a lazy filesystem root:
+
+[source,red]
+----
+view [t: tree-view 320x400 data %/C/Users]
+----
+
+The root label is the dirized path. Expanding reads the directory. Subdirectories are lazy; files are leaves. The loader does not recurse until each folder is expanded.
+
+=== Saving
+
+The context menu's **Save** item writes the tree to a `.red` file in the same
+`label [children]` block format accepted by `data` and `tv-from-block`,
+including `+ badge` values and `tv-icons` icon words. It prompts for a path and
+appends `.red` when no extension is typed.
+
+**Save is left out of the menu for filesystem trees.** A tree that contains any
+`fs?` or `fs-path` node is backed by the folder on disk, so the folder itself is
+the source of truth. **Refresh File List** (F5) re-reads loaded folders from
+disk while reusing matching nodes so expansion and selection survive.
+
+Programmatically:
+
+[source,red]
+----
+t/actors/save-tree t                 ; opens the save dialog
+blk: tv-to-block t/data
+save %tree-data.red blk
+----
+
+`tv-to-block` serializes node labels, badges, icon words, and children. Icon
+images not present in `tv-icons` cannot be represented and are skipped.
+`visible?` and `locked?` are row UI flags and are not part of the block format.
+Filesystem nodes retain no payload in the saved block; use the original folder
+instead.
+
+Applications that need more than the block format (custom `data` payloads,
+arbitrary images) should serialize their own model. The template has no other
+save format.
+
+== Node IDs and Lookup
+
+=== Node IDs
+
+Every node gets an integer `id` from `tv-node`. IDs are stable across rename, move, and leaf-to-branch conversion. UI state is keyed by ID, so do not duplicate or reuse IDs.
+
+=== Lookup
+
+[source,red]
+----
+node: t/actors/node-by-id t node-id
+ids:  t/actors/visible-ids t
+----
+
+`node-by-id` searches the whole model, including collapsed descendants. `visible-ids` returns only rows currently visible in the flattened tree.
+
+=== Selection Details
+
+[source,red]
+----
+probe t/actors/get-selected t
+probe t/actors/get-selected/details t
+probe t/actors/get-checked t
+----
+
+`get-selected` returns `none`, one label string, or a block of labels. `/details` returns a block of `[id text leaf|branch]` rows. `get-checked` returns the same `[id text leaf|branch]` shape for every ticked checkbox.
+
+== Node Formatting
+
+=== Colors
+
+Colors are stored in the `face/colors` map. The defaults are:
+
+[cols="1,2", options="header"]
+|===
+| Key | Default tuple
+
+| `text`
+| `0.0.0`
+
+| `sel`
+| `219.236.252`
+
+| `hover`
+| `235.242.250`
+
+| `guide`
+| `210.210.210`
+
+| `meta`
+| `120.120.120`
+
+| `disabled`
+| `160.160.160`
+
+| `focus`
+| `70.130.220`
+
+| `focus-bg`
+| `226.235.248`
+
+| `filter`
+| `200.60.40`
+
+| `error`
+| `200.0.0`
+
+| `scroll-track`
+| `240.240.240`
+
+| `scroll-thumb`
+| `192.192.192`
+
+| `scroll-thumb-active`
+| `160.160.160`
+
+| `border`
+| `180.180.180`
+|===
+
+`focus` is used for the drop indicator. The focused row background uses `focus-bg`. Change colors with `put` and refresh:
+
+[source,red]
+----
+put t/colors 'sel 200.220.255
+put t/colors 'hover 225.240.255
+t/actors/refresh t
+----
+
+=== Density and Row Height
+
+`density` is `comfortable` (default) or `compact`.
+
+* Comfortable: 22px rows, font size 9.
+* Compact: 18px rows, font size 9 (same font; compact only changes the default row height).
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [density: 'compact]
+----
+
+`row-height` can also be set directly; with `density: 'compact` a custom non-22 row height is kept, and a custom `font` is preserved.
+
+=== Guides
+
+`guide-lines?` draws classic tree connectors: `├──` for a node with a following
+sibling, `└──` for the last child, and `│` through continuing ancestors. The
+expand control (caret, or boxed +/- when `branch-plus-minus?` is on) stays
+visible and clickable at the end of each connector, following the checkbox
+column when `checkmark?` is also on.
+Set it to `yes` in a `with` block:
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [guide-lines?: yes]
+----
+
+With `branch-plus-minus?: yes`, branches draw boxed `+` / `-` symbols
+instead of the caret icons, positioned on the guide columns (including the
+checkbox column when `checkmark?` is also on).
+
+=== Indentation and Spacing
+
+`indent` controls the horizontal step per depth. `pad`, `caret-w`, `gap`, `icon-w`, and `meta-w` control the row layout. `row-vpad` controls vertical text padding.
+
+=== Font
+
+The `font` facet is a Red `font!` value. The default is size 9 in both comfortable and compact density. Draw text uses the face font; the inline rename editor copies the tree's font.
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [
+    font: make font! [size: 13 name: "Consolas"]
+]
+----
+
+== Advanced Features
+
+=== Multi-Selection
+
+`multi-select?` defaults to `yes`. Ctrl+click toggles a node; Shift+click selects the visible range from the anchor. Set it to `no` to force single selection:
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [multi-select?: no]
+----
+
+=== Selection Follows Focus
+
+By default, moving focus with the keyboard does not change selection. Enable `selection-follows-focus?` to select each newly focused node:
+
+[source,red]
+----
+t: tree-view 360x320 data nodes with [selection-follows-focus?: yes]
+----
+
+=== Help Popup
+
+F1, the menu, or `show-help` opens a non-modal prompt titled "Tree View Help" with the interaction summary. Override `show-help` on the face to replace it.
+
+Set `guide-lines?: yes` in a `with` block to draw `├──` / `└──` / `│` tree connectors; the expand control stays clickable at the connector end (and the old `show-guides?` option is not available).
+
+=== Programmatic Activation
+
+`activate face id trigger` emits `on-activate` without selecting or expanding:
+
+[source,red]
+----
+t/actors/activate t node-id 'api
+----
+
+=== Custom Hooks
+
+All event hooks are empty functions on the actors object. Replace them after `layout` and before `view`, or inside `on-create`:
+
+[source,red]
+----
+win: layout [t: tree-view 360x320 data nodes]
+t/actors/on-node-move: func [face event] [
+    node: face/evt/1
+    print ["Moved" node/text "to index" face/evt/4]
+]
+view win
+----
+
+== Tree Editing
+
+This section summarizes the mutation API in one place.
+
+=== Add Operations
+
+[source,red]
+----
+t/actors/add-node t parent-id node          ; append
+t/actors/add-node/index t parent-id node 1  ; insert at position 1
+t/actors/add-leaf t                         ; Insert key behavior
+t/actors/add-leaf-only t                    ; always a leaf
+t/actors/add-branch-only t                  ; peer branch after focus
+t/actors/convert-leaf-to-branch t id        ; leaf -> empty branch
+----
+
+`parent-id` of `none` means the root.
+
+=== Remove Operations
+
+[source,red]
+----
+t/actors/remove-node t id
+t/actors/remove-selected-nodes t
+----
+
+`remove-selected-nodes` removes the selected nodes, or the focused node if nothing is selected. When a selected ancestor contains another selected node, only the ancestor is removed. The actor also cleans selection, focus, anchor, hover, expansion, and filter entries for the removed subtree.
+
+=== Move Operations
+
+[source,red]
+----
+t/actors/move-node t id new-parent-id
+t/actors/move-node/index t id new-parent-id 1
+----
+
+Moves into the node's own subtree are rejected.
+
+=== Edit Format Summary
+
+[cols="1,2", options="header"]
+|===
+| Operation | Signature
+
+| Add
+| `add-node face parent-id node /index idx`
+
+| Add leaf
+| `add-leaf face`, `add-leaf-only face`
+
+| Add branch
+| `add-branch-only face`
+
+| Convert
+| `convert-leaf-to-branch face id`
+
+| Remove
+| `remove-node face id`, `remove-selected-nodes face`
+
+| Move
+| `move-node face id target-parent-id /index idx`
+
+| Rename
+| `rename-node face id new-label`
+
+| Select
+| `tv-select face node event /additive /range`
+
+| Filter
+| `set-filter face string-or-predicate-or-none /scroll-to`
+|===
+
+== Configuration Options
+
+=== Options
+
+[cols="1,1,2", options="header"]
+|===
+| Option | Default | Effect
+
+| `multi-select?`
+| `yes`
+| Allows Ctrl+click additive selection and Shift+click ranges.
+
+| `selection-follows-focus?`
+| `no`
+| Selects the node when focus moves via keyboard navigation or the focus/type-ahead actors.
+
+| `guide-lines?`
+| `no`
+| Draws `├──` / `└──` / `│` tree connectors, keeping the expand/collapse control (caret or +/- box) at the connector end.
+
+| `checkmark?`
+| `no`
+| Draws a tickable checkbox beside every row; read ticks with `get-checked`.
+
+| `branch-plus-minus?`
+| `no`
+| Draws boxed `+` / `-` expand/collapse symbols instead of the caret icons.
+
+| `eye-toggle?`
+| `no`
+| Draws a visibility toggle on every row.
+
+| `lock-toggle?`
+| `no`
+| Draws a lock toggle on every row. Lock is inherited by descendants.
+
+| `editable?`
+| `yes`
+| Master switch for add, rename, remove, move, and convert. When `no`, those capabilities and their shortcuts do nothing even if their own flag is `yes`.
+
+| `addable?`
+| `yes`
+| Insert and the Add Branch / Add Leaf menu items.
+
+| `renamable?`
+| `yes`
+| F2, inline editing, and the Rename menu item.
+
+| `removable?`
+| `yes`
+| Delete and the Remove menu item.
+
+| `movable?`
+| `yes`
+| Drag-and-drop and `move-node`.
+
+| `convertible?`
+| `yes`
+| Leaf-to-branch conversion and its menu item.
+
+| `filterable?`
+| `yes`
+| Search prompt, Find Next, and Clear Search.
+
+| `expand-all?`
+| `yes`
+| Expand All / Collapse All (`+`/`-` and their menu items). Individual carets still work.
+
+| `expand-on-load?`
+| `no`
+| Start with loaded branches expanded, up to the 10,000-row and 32-level limits. Filesystem and lazy children still load on demand.
+
+| `context-menu?`
+| `yes`
+| Right-click menu. When `no`, the face has no menu at all.
+
+| `activatable?`
+| `yes`
+| Double-click and Enter activation.
+
+| `confirm-delete?`
+| `yes`
+| Asks before deleting filesystem-backed nodes from disk.
+
+| `density`
+| `comfortable`
+| `comfortable` (22px rows) or `compact` (18px rows); both use font size 9.
+|===
+
+=== Face Facets
+
+[cols="1,1,2", options="header"]
+|===
+| Facet | Default | Effect
+
+| `size`
+| `240x320`
+| Viewport size, including scrollbars.
+
+| `color`
+| `white`
+| Face background.
+
+| `selected`
+| `none`
+| Latest selected node, set by the selection actor.
+
+| `evt`
+| `none`
+| Last event payload.
+
+| `pad`
+| `3`
+| Row padding.
+
+| `indent`
+| `18`
+| Indent per depth.
+
+| `caret-w`
+| `16`
+| Caret/expand-control column width.
+
+| `gap`
+| `5`
+| Gap between row parts.
+
+| `check-w`
+| `12`
+| Checkbox width when `checkmark?` is on.
+
+| `action-w`
+| `16`
+| Width of each inline row-action icon.
+
+| `action-gap`
+| `2`
+| Gap between the eye and lock action icons.
+
+| `icon-w`
+| `16`
+| Icon column width.
+
+| `meta-w`
+| `70`
+| Minimum width of each block badge column; columns widen to fit their longest value.
+
+| `row-height`
+| `22`
+| Row height.
+
+| `row-vpad`
+| `4`
+| Vertical text padding.
+
+| `font`
+| size 9
+| Row font (unchanged by compact density).
+
+| `vbar-size`
+| `18`
+| Vertical scrollbar width.
+
+| `hbar-size`
+| `18`
+| Horizontal scrollbar height.
+
+| `track-size`
+| `18`
+| Track thickness.
+
+| `thumb-size`
+| `10`
+| Thumb thickness.
+
+| `thumb-radius`
+| `1.5`
+| Thumb radius.
+
+| `scroll-gap`
+| `0`
+| Scrollbar edge gap.
+
+| `scroll-end-gap`
+| `4`
+| Scrollbar end gap.
+|===
+
+=== Color Keys
+
+See <<_colors>> for the full table and defaults.
+
+== Troubleshooting
+
+=== Common Issues
+
+==== Tree Not Displaying
+
+* The template was not loaded. Run `do %tree-view-template.red` before `view`.
+* `data` is `none` or a file that did not load a block or map.
+* The layout did not include `tree-view`, or the face has zero size.
+* A hand-built node map is missing `id` or `text`. Build nodes with `tv-node` or `tv-from-block`.
+
+==== Icons Not Displaying
+
+* The `icons/` folder is not reachable from the working directory. The template includes `tree-view-icons.red`, which loads `%icons/*.png` at runtime; loading the template fails if the folder cannot be read.
+* `tv-icons` was cleared or replaced after loading. Check `value? 'tv-icons`; normally the template's include populates it.
+* The node has no `icon` and is not a filesystem node.
+
+==== Filesystem Nodes Not Expanding
+
+* The path is not a directory, or it is unreadable. After a failed read, `fs?` and `lazy?` are cleared, so the node stops being expandable.
+* `expand-all` stops at 10,000 visible rows or 32 levels deep. Remaining branches stay collapsed; expand them manually.
+* The folder is empty. It remains an empty branch with a caret.
+
+==== Selection or Focus Not Visible
+
+* Focus and selection are separate. A focused row uses `focus-bg`; a selected row uses `sel`. If the colors are too close, change them in `face/colors`.
+* `select-all` selects visible, unlocked rows only, not collapsed descendants.
+* `face/selected` is the last selected node after Select All, or `none` when no row is selected. Use `get-selected` or `on-select-change` for the full selection.
+
+==== Rename Editor Not Appearing
+
+* The tree must be inside a window with a pane. `start-rename` only creates the editor when `face/parent` has a `pane` block.
+* The node must be visible. `start-rename` calls `focus-node`, which expands ancestors and scrolls the node into view.
+* Another editor may be open; `start-rename` commits the previous one first.
+
+==== Performance Issues
+
+* Folder reads are synchronous. Expanding a large or network folder blocks the UI.
+* `set-filter` walks the whole tree to mark matches and ancestors.
+* Type-ahead scans visible rows only.
+* The renderer draws visible rows only, but every refresh rebuilds the flattened row list. For very large trees, prefer lazy branches and avoid calling `refresh` in tight loops.
+
+=== Error Messages
+
+The template does not define custom error strings. Typical failures are:
+
+* `tree-view` is not a valid style: the template was not loaded.
+* `tv-icons` has no value: the icon pack was cleared, or the `icons/` folder was missing (in which case loading the template itself fails).
+* A folder read error: caught internally, the row flashes red, and the node becomes non-expandable.
+* A data file that loads to something other than a block or map: the tree is empty, with no message.
+
+== Appendix
+
+=== Internal Data Structures
+
+==== Face Object Structure
+
+[cols="1,2", options="header"]
+|===
+| Field | Purpose
+
+| `data`
+| Normalized block of root node maps.
+
+| `selected`
+| Latest selected node map or `none`.
+
+| `evt`
+| Last emitted event payload.
+
+| `ui`
+| Map holding `expanded`, `selected`, `checked`, `focused`, and `filter`.
+
+| `visible-rows`
+| Block of `[node depth hidden? locked? inherited-hidden?]` rows for the flattened visible tree.
+
+| `parent-of`
+| Map of node ID to parent node map.
+
+| `anchor-id`
+| Selection anchor for range selection.
+
+| `renaming-id`, `rename-editor`
+| Inline rename state.
+
+| `filter-direct`, `filter-ancestor`
+| Match and ancestor ID lists.
+
+| `colors`
+| Map of color keys to tuples.
+
+| `scroll-x`, `scroll-y`, `content-width`
+| Scroll and measurement state.
+
+| `dragging`, `drag-source-id`, `drag-start`, `drag-active?`, `drag-pointer`, `drop-indicator`, `drag-offset`
+| Drag-and-drop state.
+
+| `hovered-id`, `hover-scroll`
+| Pointer state.
+
+| `error-flash-id`, `error-flash-step`, `error-flash-on?`, `rate`
+| Red flash timer state.
+
+| `expand-queue`, `expand-folders`, `expand-rows`, `expand-window`, `expand-status`
+| Progressive expand-all state and its message window.
+
+| `type-buffer`
+| Type-ahead buffer.
+|===
+
+==== Node Map Structure
+
+Conceptually a node looks like:
+
+[source,red]
+----
+make map! [
+    id        3
+    text      "main.red"
+    icon      none
+    meta      none
+    children  []
+    data      none
+    lazy?     no
+    fs?       no
+    fs-path   none
+    expanded? no
+    visible?  yes
+    locked?   no
+    loaded?   no
+    loading?  no
+    error?    none
+]
+----
+
+Map ordering is not significant.
+
+==== UI State Map
+
+[source,red]
+----
+face/ui = make map! [
+    expanded make map! [1 yes 3 yes]  ; id -> logic
+    selected [3 5]                    ; block of ids
+    checked  [1]                      ; block of ids
+    focused  3                        ; id or none
+    filter   "read"                   ; string, 'predicate, or none
+]
+----
+
+=== Tree Data Structure
+
+The model is a forest: `face/data` is a block of root nodes, and each node's `children` block holds its children. The flattened display order is produced by `build-walk`, which walks the forest depth-first and descends into a node only when it is expanded.
+
+`face/visible-rows` holds `[node depth hidden? locked? inherited-hidden?]` rows in display order. `face/parent-of` maps each node ID to its parent node, and `face/nodes-by-id` caches visible node lookups, making parent navigation and move validation cheaper.
+
+=== Coordinate Systems
+
+[cols="1,2", options="header"]
+|===
+| Coordinate | Meaning
+
+| Data position
+| A node's place in the nested `children` blocks. Stable until moved.
+
+| Node ID
+| Stable identity used by all UI state.
+
+| Visible row index
+| One-based position in `face/visible-rows`, after expansion and collapse.
+
+| Draw position
+| Pixels: row top is `(row-index - 1) * row-height - scroll-y`. Depth controls the label x position.
+
+| Event offset
+| Face-local pixels in `event/offset`.
+|===
+
+=== Function Reference
+
+==== Model Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `tv-node text /children /data /lazy /fs /icon /meta`
+| Create a node map with a fresh ID and default fields.
+
+| `tv-fs-node path`
+| Create a lazy filesystem branch for a `file!` or `url!`.
+
+| `tv-from-block block`
+| Convert `label` / `label [children...]` pairs into nodes. A trailing literal word sets the node icon; `+ value` after the label sets the badge.
+
+| `tv-has-kids? node`
+| True when the node has children, `lazy?`, or `fs?`.
+
+| `tv-to-block nodes`
+| Serialize nodes to the `label [children...]` block format.
+
+| `tv-icon-key image`
+| Return the `tv-icons` key for an image, or `none`.
+
+| `tv-fs-tree? nodes`
+| True when any node is filesystem-backed.
+
+| `tv-normalize-data data`
+| Coerce `none`, a map, a block, or a file into a block of nodes.
+
+| `tv-selftest`
+| Return a block of failed model check names; empty means pass.
+|===
+
+==== Navigation Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `focus-node face id`
+| Expand the path to the node, focus it, and reveal it.
+
+| `focus-first face`, `focus-last face`
+| Focus the first or last visible row.
+
+| `focus-next face`, `focus-prev face`
+| Move focus by one visible row.
+
+| `focus-parent face id`
+| Focus the parent of a node.
+
+| `type-ahead face query`
+| Focus the first visible label starting with the query prefix.
+|===
+
+==== Expansion Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `expand face id`
+| Expand a collapsed branch, loading filesystem children if needed.
+
+| `collapse face id`
+| Collapse an expanded branch.
+
+| `toggle-expand face id`
+| Toggle a branch.
+
+| `expand-path face ids`
+| Mark every ID in the block expanded. Does not load filesystem children.
+
+| `expand-all face`
+| Expand every branch progressively; loads filesystem directories up to 10,000 visible rows and 32 levels deep. Esc cancels.
+
+| `collapse-all face`
+| Clear the runtime expansion map. A node whose model `expanded?` is `yes` still counts as expanded.
+|===
+
+==== Selection Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `tv-select face node event /additive /range`
+| Select a node; modifiers or refinements choose single, additive, or range.
+
+| `deselect face id`
+| Remove one ID from the selection.
+
+| `toggle-select face id`
+| Add or remove one ID.
+
+| `select-all face`
+| Select all visible, unlocked rows.
+
+| `clear-selection face`
+| Clear the selection.
+
+| `set-selected-ids face ids`
+| Replace the selection with the given existing IDs.
+
+| `get-selected face /details`
+| Return selected labels, or `[id text leaf|branch]` rows with `/details`.
+
+| `toggle-check face id`
+| Tick or untick one node's checkbox.
+
+| `check-all face`, `uncheck-all face`
+| Tick or untick every node in the tree.
+
+| `check-branch face`, `uncheck-branch face`
+| Tick or untick the focused node and all its descendants.
+
+| `get-checked face`
+| Return `[id text leaf|branch]` rows for every ticked node.
+|===
+
+==== Mutation Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `activate face id trigger`
+| Emit `on-activate` for a node.
+
+| `add-node face parent-id node /index idx`
+| Append or insert a node.
+
+| `add-leaf face`
+| Insert-key behavior: a peer matching the focused node.
+
+| `add-leaf-only face`
+| Add a leaf child or peer.
+
+| `add-branch-only face`
+| Add a peer branch after the focused node.
+
+| `convert-leaf-to-branch face id`
+| Make a leaf expandable while preserving its ID and label.
+
+| `remove-node face id`
+| Remove a node and its subtree.
+
+| `remove-selected-nodes face`
+| Remove selected nodes, or the focused node.
+
+| `move-node face id target-parent-id /index idx`
+| Move a node, rejecting moves into its own subtree.
+|===
+
+==== Rename Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `start-rename face id`
+| Open the inline editor over a node.
+
+| `commit-rename face`
+| Commit the open editor.
+
+| `cancel-rename face id`
+| Close the editor without changing the label.
+
+| `rename-node face id new-label`
+| Set a label directly; reject duplicate siblings.
+|===
+
+==== Filter Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `set-filter face string /scroll-to`
+| Substring filter; optionally scroll to the first matching leaf.
+
+| `set-filter face predicate`
+| Predicate filter called with each node map.
+
+| `set-filter face none`
+| Clear the filter.
+
+| `filter face string`
+| Internal string filter.
+
+| `request-filter face`
+| Open the prefilled search prompt.
+
+| `find-next face`
+| Focus and scroll to the next match.
+
+| `scroll-to-node face id`
+| Scroll a visible node into view.
+|===
+
+==== Display Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `refresh face`
+| Rebuild visible rows, clamp scrolling, and redraw.
+
+| `render face`
+| Rebuild `face/draw` and call `show`. Internal.
+
+| `build-visible face`
+| Rebuild `visible-rows`, `parent-of`, and `content-width`. Internal.
+
+| `hit face offset`
+| Return `[node depth row-index part locked?]` for an event offset. Internal.
+
+| `show-help face`
+| Open the help popup.
+|===
+
+==== Utility Functions
+
+[cols="1,3", options="header"]
+|===
+| Function | Description
+
+| `node-by-id face id`
+| Find a node map by ID.
+
+| `visible-ids face`
+| IDs of visible rows in display order.
+
+| `selected-nodes face`
+| Selected node maps.
+
+| `node-path face/data id path`
+| Ancestor ID path from root to node. Internal.
+
+| `node-index nodes id`
+| One-based sibling position. Internal.
+
+| `node-icon-for face node`
+| Resolve the icon for a node. Internal.
+
+| `rename-editor-box face node`
+| Compute the inline editor rectangle. Internal.
+
+| `name-conflict? face id new-label`
+| Check for a duplicate sibling label. Internal.
+
+| `text-width face text`
+| Measure text width. Internal.
+
+| `compute-content-width face`
+| Recompute horizontal content width. Internal.
+|===
+
+=== Keyboard Shortcuts
+
+[cols="1,2", options="header"]
+|===
+| Key | Action
+
+| Up / Down
+| Move focus by one visible row.
+
+| Left
+| Collapse an expanded branch; otherwise move to the parent.
+
+| Right
+| Expand a collapsed branch; otherwise move to the next row.
+
+| Home / End
+| Focus the first / last visible row.
+
+| Page Up / Page Down
+| Move focus by one viewport page.
+
+| Space
+| Select the focused node; tick or untick it when `checkmark?` is on.
+
+| Enter
+| Select and activate the focused node.
+
+| Insert
+| Add a peer matching the focused node.
+
+| F2
+| Rename the focused node.
+
+| Delete
+| Remove selected nodes, or the focused node.
+
+| `+` / numpad `+`
+| Expand all.
+
+| `-` / numpad `-`
+| Collapse all.
+
+| Ctrl+A
+| Select all visible, unlocked rows.
+
+| Esc
+| Clear selection; cancel an inline rename.
+
+| Alt+F3
+| Open the search prompt.
+
+| F3
+| Find the next match.
+
+| Shift+F3
+| Clear the filter.
+
+| F1
+| Open the help popup.
+
+| F5
+| Refresh File List: re-read loaded filesystem folders from disk.
+|===
+
+=== File Formats
+
+==== Red Data Files
+
+A `.red` data file is any file that `load` can read into a `block!` or `map!`:
+
+[source,red]
+----
+[
+    "Project" [
+        "Source" ["main.red" "utils.red"]
+        "Docs" ["readme.md"]
+    ]
+    "README.md"
+]
+----
+
+A block of node maps is also accepted. The file is read once at face initialization.
+
+==== Folders
+
+A folder path becomes a lazy filesystem tree. The folder name (with a trailing slash) is the root label. Subdirectories are lazy and read on expand; files are leaves.
+
+Save writes the Red data block format described in <<_saving>>; the application owns any richer persistence format.
+
+== License and Credits
+
+* **License:** BSL-1.
+* **Author:** @mikeyaunish.
+* **Widget:** Red/View Draw-based tree.
+* **Icons:** `tree-view-icons.red` and the `icons/` PNG pack.
+* **Documentation outline:** adapted from the Table Template documentation.
+
+== Support
+
+Report issues in the repository that distributes this template. Include:
+
+* Red version and operating system.
+* The smallest layout that reproduces the problem.
+* Whether the tree uses a block, a file, or a folder as `data`.
+* The output of `tv-selftest` and, when relevant, the `*-test-result.log` from the headless tests.
+
+The headless tests can be run from the project root with `red-view`:
+
+[source,text]
+----
+red-view tests/test-filesystem.red
+red-view tests/test-fs-ops.red
+red-view tests/test-capabilities.red
+red-view tests/test-checkbox.red
+red-view tests/test-meta.red
+red-view tests/test-filter.red
+red-view tests/test-remove.red
+red-view tests/test-rename.red
+red-view tests/test-drag-drop.red
+red-view tests/test-icons.red
+red-view tests/test-regressions.red
+red-view tests/test-row-actions.red
+red-view tests/test-save-tree.red
+red-view tests/test-guide-lines.red
+red-view tests/test-guide-lines-menu.red
+red-view tests/test-guide-lines-actors.red
+----
+
+Most headless tests write a `*-test-result.log` file next to the test in `tests/`, exit 0 on success and 1 on failure, and quit; `test-row-actions.red`,
+`test-save-tree.red`, and the guide-line tests print `PASS` and exit non-zero on failure.
+The GUI smoke test is `tests/test-tree-view.red`; run it with `red-view` and interact with the window.
